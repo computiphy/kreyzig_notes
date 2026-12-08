@@ -1,0 +1,73 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "AGENTS.md"
+  ],
+  "provider": {
+    "llama-local": {
+      "name": "Server Mac (llama.cpp)",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://127.0.0.1:9931/v1",
+        "apiKey": "local"
+      },
+      "models": {
+        "Qwen4-35B-A3B": {
+          "name": "Qwen4-35B-A3B (35B total / 3B active MoE)",
+          "limit": {
+            "context": 65536,
+            "output": 8192
+          }
+        }
+      }
+    }
+  },
+  "model": "llama-local/Qwen4-35B-A3B",
+  "agent": {
+    "visualizer": {
+      "description": "Reads chapter markdown, writes PLAN.md visual plans. Read-only except PLAN.md. No shell.",
+      "mode": "subagent",
+      "tools": {
+        "bash": false,
+        "write": true,
+        "edit": false,
+        "read": true
+      }
+    },
+    "builder": {
+      "description": "Writes build_notebook.py and generates interactive .ipynb notebooks. Scoped to workspace files.",
+      "mode": "subagent",
+      "tools": {
+        "bash": true,
+        "write": true,
+        "edit": true,
+        "read": true
+      }
+    },
+    "critic": {
+      "description": "Reads executed notebooks (critique view), writes CRITIQUE.json. Read-only except CRITIQUE.json. No shell.",
+      "mode": "subagent",
+      "tools": {
+        "bash": false,
+        "write": true,
+        "edit": false,
+        "read": true
+      }
+    },
+    "compiler": {
+      "description": "Writes Three.js web port and Manim scene source under 04_web_port/. Scoped to workspace files; orchestrator runs manim.",
+      "mode": "subagent",
+      "tools": {
+        "bash": true,
+        "write": true,
+        "edit": true,
+        "read": true
+      }
+    }
+  },
+  "permission": {
+    "skill": {
+      "*": "allow"
+    }
+  }
+}

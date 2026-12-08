@@ -1,0 +1,24 @@
+# --- Copyright hygiene (REQUIREMENTS.md §1.8) ---
+# Extracted textbook Markdown is strictly for local personal study, never redistributed.
+00_raw_pdf/
+raw_sources/
+01_chapters/
+
+# --- Python ---
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# --- Orchestrator state (regenerable; keep logs out of git too if large) ---
+02_draft_workspace/*/.lock
+02_draft_workspace/*/logs/
+02_draft_workspace/*/prompts/
+02_draft_workspace/*/NEEDS_HUMAN
+
+# --- Build artifacts ---
+04_web_port/*/media/
+05_standalone_html/
+.ipynb_checkpoints/
+.DS_Store
