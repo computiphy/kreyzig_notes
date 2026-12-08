@@ -1,0 +1,8 @@
+{
+  "approved": false,
+  "score": 7,
+  "improvements": [
+    "The slider for parameter 'a' has no visible effect until 'b' exceeds 2; add an on-screen note explaining the threshold.",
+    "Equation (3) is referenced before it is introduced; reorder the narrative so the variable definitions precede first use."
+  ]
+}

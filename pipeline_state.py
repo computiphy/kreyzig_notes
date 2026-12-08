@@ -14,7 +14,9 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-ROOT = Path(__file__).resolve().parent
+# KREYSZIG_HOME lets the E2E test suite run the orchestrator against a
+# throwaway workspace root without touching the real repository state.
+ROOT = Path(os.environ.get("KREYSZIG_HOME", str(Path(__file__).resolve().parent)))
 DRAFT_DIR = ROOT / "02_draft_workspace"
 
 # §4.3 state-transition order (subset relevant to per-chapter tracking)
