@@ -850,14 +850,17 @@ def cmd_reset(args: argparse.Namespace) -> int:
     logs.mkdir(parents=True, exist_ok=True)  # §5.4: logs always preserved
 
     if stage in (1, 2, 3):
+        # Per-stage deletion: reset from stage N removes only artifacts
+        # PRODUCED BY stages >= N; earlier-stage artifacts are preserved
+        # (e.g. --from-stage 2 keeps PLAN.md, which stage 1 produced).
         names = []
-        if stage >= 1:
+        if stage <= 1:
             names += [chdir / "PLAN.md"] + list(chdir.glob("PLAN_chunk*.md"))
-        if stage >= 2:
+        if stage <= 2:
             names += [chdir / "build_notebook.py",
                       chdir / f"{chapter}_visual.ipynb",
                       chdir / f"{chapter}_executed.ipynb"]
-        if stage >= 3:
+        if stage <= 3:
             names += [chdir / "CRITIQUE.json", chdir / f"{chapter}_critique_view.ipynb"]
         for p in names:
             p.unlink(missing_ok=True)
@@ -881,9 +884,22 @@ def cmd_reset(args: argparse.Namespace) -> int:
     state = PipelineState(chapter)
     data = state.data
     if stage in (1, 2, 3):
-        for k in data["retries"]:
+        # Mirror the per-stage artifact deletion: only reset the retry
+        # counters and artifact hashes belonging to stages >= N.
+        reset_keys = ["critique_schema", "critique_cycles"]
+        drop_hashes = ["CRITIQUE.json", f"{chapter}_critique_view.ipynb"]
+        if stage <= 2:
+            reset_keys += ["build_schema", "exec"]
+            drop_hashes += ["build_notebook.py",
+                            f"{chapter}_visual.ipynb",
+                            f"{chapter}_executed.ipynb"]
+        if stage <= 1:
+            reset_keys += ["plan"]
+            drop_hashes += ["PLAN.md"]
+        for k in reset_keys:
             data["retries"][k] = 0
-        data["artifact_hashes"] = {}
+        for n in drop_hashes:
+            data["artifact_hashes"].pop(n, None)
         data["flags"]["max_critique_cycles_reached"] = False
     if stage == 5:
         data["retries"]["manim"] = 0

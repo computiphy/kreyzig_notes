@@ -260,6 +260,50 @@ def test_compile_mock_reaches_compiled(workspace: Path) -> None:
     assert list((web / "media").rglob("*.mp4")), "no dummy .mp4 under media/"
 
 
+def test_reset_from_stage_2_keeps_plan(workspace: Path) -> None:
+    """--from-stage 2 must keep stage-1 artifacts (PLAN.md) on disk."""
+    run_mock_happy(workspace)  # reaches READY_FOR_REVIEW; all artifacts exist
+    cd = chdir(workspace)
+    assert (cd / "PLAN.md").exists()
+    assert (cd / "CRITIQUE.json").exists()
+
+    run_orch(workspace, "reset", "ch01", "--from-stage", "2", expect=0)
+    state = read_state(workspace)
+    assert state["stage"] == "PLANNED"
+    # stage-1 output preserved ...
+    assert (cd / "PLAN.md").exists()
+    assert "PLAN.md" in state["artifact_hashes"]
+    assert state["retries"]["plan"] == 0  # never bumped on this chapter anyway
+    # ... stage >= 2 output removed.
+    assert not (cd / "build_notebook.py").exists()
+    assert not (cd / "ch01_visual.ipynb").exists()
+    assert not (cd / "ch01_executed.ipynb").exists()
+    assert not (cd / "CRITIQUE.json").exists()
+    assert not (cd / "ch01_critique_view.ipynb").exists()
+    assert state["retries"]["build_schema"] == 0
+    assert state["retries"]["exec"] == 0
+    assert state["retries"]["critique_cycles"] == 0
+    assert state["flags"]["awaiting_desktop"] is False
+
+
+def test_reset_from_stage_3_keeps_plan_and_build(workspace: Path) -> None:
+    """--from-stage 3 must keep stage-1/2 artifacts, drop only critique ones."""
+    run_mock_happy(workspace)
+    cd = chdir(workspace)
+
+    run_orch(workspace, "reset", "ch01", "--from-stage", "3", expect=0)
+    state = read_state(workspace)
+    assert state["stage"] == "VERIFIED"
+    assert (cd / "PLAN.md").exists()
+    assert (cd / "build_notebook.py").exists()
+    assert (cd / "ch01_visual.ipynb").exists()
+    assert (cd / "ch01_executed.ipynb").exists()
+    assert not (cd / "CRITIQUE.json").exists()
+    assert not (cd / "ch01_critique_view.ipynb").exists()
+    assert "build_notebook.py" in state["artifact_hashes"]
+    assert state["retries"]["critique_schema"] == 0
+
+
 def test_reset_from_stage_5_preserves_logs(workspace: Path) -> None:
     run_mock_happy(workspace)
     run_orch(workspace, "approve", "ch01", expect=0)
