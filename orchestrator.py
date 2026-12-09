@@ -364,21 +364,32 @@ def stage1_turn(state: PipelineState, chapter: str, mode: str) -> None:
 # ---------------------------------------------------------------------------
 
 def _run_builder_script(chapter: str, builder: Path, out_nb: Path) -> str:
-    proc = subprocess.run(
-        [sys.executable, str(builder), str(out_nb)],
-        capture_output=True, text=True, timeout=300,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(builder), str(out_nb)],
+            capture_output=True, text=True, timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        return "builder script timed out after 300s (killed)"
     return proc.stdout + proc.stderr
 
 
 def _execute_nbconvert(chapter: str, src: Path, dst: Path) -> str:
-    proc = subprocess.run(
-        [sys.executable, "-m", "jupyter", "nbconvert", "--to", "notebook",
-         "--execute", "--output", str(dst),
-         "--ExecutePreprocessor.timeout=300", str(src)],
-        capture_output=True, text=True, timeout=600,
-        cwd=chapter_dir(chapter),
-    )
+    # TimeoutExpired is a retryable execution failure, not a crash: return a
+    # message so the caller routes through _exec_retry (exec budget). The
+    # per-cell timeout (300s) is the real guard; the outer 900s backstop only
+    # fires if the kernel process wedges outside cell execution (zmq stall).
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "jupyter", "nbconvert", "--to", "notebook",
+             "--execute", "--output", str(dst),
+             "--ExecutePreprocessor.timeout=300", str(src)],
+            capture_output=True, text=True, timeout=900,
+            cwd=chapter_dir(chapter),
+        )
+    except subprocess.TimeoutExpired:
+        return ("nbconvert execution timed out after 900s (killed); the kernel "
+                "process likely wedged — re-run to retry")
     return proc.stdout + proc.stderr
 
 
