@@ -356,3 +356,106 @@ def test_handoff_resume_advances_stage(workspace: Path) -> None:
     state = read_state(workspace)
     assert state["stage"] == "PLANNED"
     assert state["flags"]["awaiting_desktop"] is True
+
+
+# ---------------------------------------------------------------------------
+# §4.2 regression tests: retry-budget semantics + critique-feedback loop
+# ---------------------------------------------------------------------------
+
+def _deliver_stage2_artifacts(workspace: Path) -> tuple[Path, Path]:
+    """Simulate the desktop builder delivering Stage 2 outputs.
+
+    Uses the mock builder/executor fixtures so the pipeline reaches VERIFIED
+    without running a real nbconvert kernel (hermetic, fast).
+    Returns (visual_path, executed_path).
+    """
+    cd = chdir(workspace)
+    visual = cd / "ch01_visual.ipynb"
+    executed = cd / "ch01_executed.ipynb"
+    builder = cd / "build_notebook.py"
+    import shutil
+    import subprocess as sp
+    shutil.copyfile(FIXTURES / "mock_build_notebook.py", builder)
+    sp.run([sys.executable, str(builder), str(visual)], check=True,
+           capture_output=True, timeout=120)
+    sp.run([sys.executable, str(FIXTURES / "mock_execute_notebook.py"),
+            str(visual), str(executed)], check=True, capture_output=True, timeout=120)
+    return visual, executed
+
+
+def _drive_to_critique(workspace: Path) -> Path:
+    """Handoff-mode Stage 1->2->3 dispatch sequence; returns chapter dir."""
+    import shutil
+    cd = chdir(workspace)
+    run_orch(workspace, "run", "ch01", expect=2)          # stage 1 prompt
+    shutil.copyfile(FIXTURES / "PLAN.md", cd / "PLAN.md")
+    run_orch(workspace, "run", "ch01", expect=2)          # stage 2 prompt
+    _deliver_stage2_artifacts(workspace)
+    run_orch(workspace, "run", "ch01", expect=2)          # gates pass -> stage 3 prompt
+    assert read_state(workspace)["stage"] == "VERIFIED"
+    assert (cd / "prompts" / "ch01_stage3_attempt0.prompt.md").exists()
+    return cd
+
+
+def test_critique_rejection_invalidates_artifacts_and_feeds_builder(
+        workspace: Path) -> None:
+    """Bug-B regression: a rejected critique must delete the stale Stage 2
+    artifacts, persist the improvements, and the next Stage 2 dispatch must
+    carry them as builder feedback (not re-pass the gate as a no-op)."""
+    import shutil
+    cd = _drive_to_critique(workspace)
+    # Critic delivers a REJECTION (mock fixture, schema-valid).
+    shutil.copyfile(FIXTURES / "critic_fail.json", cd / "CRITIQUE.json")
+    # Re-running: gate passes, critique rejected -> cycle 1 consumed, stale
+    # artifacts deleted, feedback persisted, builder prompt dispatched.
+    proc = run_orch(workspace, "run", "ch01", expect=2)
+    assert "rebuilding at Stage 2" in proc.stdout
+
+    state = read_state(workspace)
+    assert state["stage"] == "PLANNED"
+    assert state["retries"]["critique_cycles"] == 1
+    # Stale Stage 2 artifacts must be gone (else Stage 2 would no-op).
+    assert not (cd / "ch01_visual.ipynb").exists()
+    assert not (cd / "ch01_executed.ipynb").exists()
+    assert "ch01_visual.ipynb" not in state["artifact_hashes"]
+    assert "ch01_executed.ipynb" not in state["artifact_hashes"]
+    # The builder prompt carries the critic's improvements verbatim.
+    builder_prompt = cd / "prompts" / "ch01_stage2_attempt0.prompt.md"
+    assert builder_prompt.exists()
+    body = builder_prompt.read_text(encoding="utf-8")
+    fail = json.loads((FIXTURES / "critic_fail.json").read_text())
+    for improvement in fail["improvements"]:
+        assert improvement in body
+    assert state["critique_feedback"] is not None
+
+
+def test_second_cycle_stage3_dispatch_does_not_exhaust_budget(workspace: Path) -> None:
+    """Bug-A regression: an *initial* dispatch consumes no retry budget.
+
+    After a critique cycle is consumed (build_schema/exec reset per §4.2) and
+    the rebuilt notebook returns, the fresh Stage 3 dispatch must succeed
+    instead of hard-failing on the critique_schema counter.
+    """
+    import shutil
+    cd = _drive_to_critique(workspace)
+    visual, executed = cd / "ch01_visual.ipynb", cd / "ch01_executed.ipynb"
+    backup_v, backup_e = cd / "_backup_visual.ipynb", cd / "_backup_executed.ipynb"
+    shutil.copyfile(visual, backup_v)
+    shutil.copyfile(executed, backup_e)
+    # Cycle 1: critique rejected -> feedback loop rebuilds at Stage 2.
+    shutil.copyfile(FIXTURES / "critic_fail.json", cd / "CRITIQUE.json")
+    run_orch(workspace, "run", "ch01", expect=2)
+    state = read_state(workspace)
+    assert state["stage"] == "PLANNED"
+    assert state["retries"]["build_schema"] == 0  # reset by begin_critique_cycle
+    # Simulate the desktop builder delivering the rebuilt notebook.
+    shutil.copyfile(backup_v, visual)
+    shutil.copyfile(backup_e, executed)
+    backup_v.unlink()
+    backup_e.unlink()
+    # Fresh critic turn: first Stage 3 dispatch of cycle 2 must NOT hard-fail
+    # on budget and must not consume the critique_schema counter.
+    proc = run_orch(workspace, "run", "ch01", expect=2)
+    assert "Retry budget exhausted" not in proc.stderr + proc.stdout
+    assert read_state(workspace)["retries"]["critique_schema"] == 0
+    assert (cd / "prompts" / "ch01_stage3_attempt0.prompt.md").exists()

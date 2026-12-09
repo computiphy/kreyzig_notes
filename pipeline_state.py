@@ -72,6 +72,7 @@ def default_state(chapter: str) -> dict:
             "awaiting_desktop": False,
         },
         "pending_prompt": None,
+        "critique_feedback": None,
         "artifact_hashes": {},
         "updated_at": "",
     }

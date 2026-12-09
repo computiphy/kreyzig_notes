@@ -168,22 +168,32 @@ def render_prompt(chapter: str, stage: int, feedback: str = "", chunk_note: str 
 def emit_handoff_prompt(state: PipelineState, chapter: str, stage: int,
                         feedback: str = "", chunk_note: str = "",
                         retry_key: str | None = None,
-                        chunk_index: int | None = None) -> None:
+                        chunk_index: int | None = None,
+                        is_retry: bool = False) -> None:
     """Write prompt packet, record pending state, raise PipelinePause (exit 2).
 
-    Chunk prompts (``chunk_index is not None``) bypass the retry budget and
-    counter: a large chapter legitimately needs one prompt per chunk, and the
-    ``plan`` budget only tracks *retries* of the planning turn, not its size.
-    The chunk index disambiguates the filename instead.
+    Retry-budget semantics (§4.2): the budget counts *failure-class retries*,
+    not dispatches. The initial dispatch of a stage turn (``is_retry=False``)
+    consumes no budget and is written as ``attempt<N>`` where N is the current
+    counter (normally 0); a retry dispatch (``is_retry=True``) checks the
+    budget, bumps the counter, and is written as ``attempt<counter>`` (so the
+    first retry is ``attempt1``). Chunk prompts (``chunk_index is not None``)
+    bypass the retry budget and counter entirely: a large chapter legitimately
+    needs one prompt per chunk, and the ``plan`` budget only tracks *retries*
+    of the planning turn, not its size. The chunk index disambiguates the
+    filename instead.
     """
     key = retry_key or STAGE_RETRY_KEY[stage]
-    attempt = state.retry(key)
-    if chunk_index is None and not state.budget_left(key):
-        raise HardFail(
-            f"Retry budget exhausted for stage {stage} ({key} "
-            f"{state.retry(key)}/{ps.RETRY_BUDGETS[key]}): {chapter} -> "
-            f"FAILED_STAGE_{stage}"
-        )
+    if chunk_index is None and is_retry:
+        if not state.budget_left(key):
+            raise HardFail(
+                f"Retry budget exhausted for stage {stage} ({key} "
+                f"{state.retry(key)}/{ps.RETRY_BUDGETS[key]}): {chapter} -> "
+                f"FAILED_STAGE_{stage}"
+            )
+        attempt = state.bump_retry(key)
+    else:
+        attempt = state.retry(key)  # initial dispatch: no budget consumed
     packet = render_prompt(chapter, stage, feedback=feedback, chunk_note=chunk_note)
     pdir = chapter_dir(chapter) / "prompts"
     pdir.mkdir(parents=True, exist_ok=True)
@@ -192,8 +202,6 @@ def emit_handoff_prompt(state: PipelineState, chapter: str, stage: int,
     tmp = ppath.with_suffix(".tmp")
     tmp.write_text(packet, encoding="utf-8")
     os.replace(tmp, ppath)
-    if chunk_index is None:
-        state.bump_retry(key)
     state.data["pending_prompt"] = str(ppath)
     state.set_flag("awaiting_desktop", True)
     state.save()
@@ -209,13 +217,24 @@ def emit_handoff_prompt(state: PipelineState, chapter: str, stage: int,
 
 def dispatch_server(state: PipelineState, chapter: str, stage: int,
                     feedback: str = "", chunk_note: str = "",
-                    chunk_index: int | None = None) -> None:
+                    chunk_index: int | None = None,
+                    retry_key: str | None = None,
+                    is_retry: bool = False) -> None:
     """POST the rendered prompt to OPENCODE_SERVER_URL (§5.4 API mode)."""
     url = os.environ["OPENCODE_SERVER_URL"].rstrip("/")
     agent, _, timeout = STAGE_WORKERS[stage]
     packet = render_prompt(chapter, stage, feedback=feedback, chunk_note=chunk_note)
-    key = STAGE_RETRY_KEY[stage]
-    attempt = state.retry(key)
+    key = retry_key or STAGE_RETRY_KEY[stage]
+    if chunk_index is None and is_retry:
+        if not state.budget_left(key):
+            raise HardFail(
+                f"Retry budget exhausted for stage {stage} ({key} "
+                f"{state.retry(key)}/{ps.RETRY_BUDGETS[key]}): {chapter} -> "
+                f"FAILED_STAGE_{stage}"
+            )
+        attempt = state.bump_retry(key)
+    else:
+        attempt = state.retry(key)  # initial dispatch: no budget consumed
     suffix = f"_chunk{chunk_index}" if chunk_index is not None else ""
     write_log(chapter, stage, attempt,
               f"--> {agent} request{suffix}\n{packet}")
@@ -232,8 +251,7 @@ def dispatch_server(state: PipelineState, chapter: str, stage: int,
         write_log(chapter, stage, attempt, f"!! server error: {exc}")
         raise HardFail(f"OpenCode server dispatch failed: {exc}")
     write_log(chapter, stage, attempt, f"<-- {agent} response\n{body}")
-    if chunk_index is None:  # chunk turns bypass the retry counter
-        state.bump_retry(key)
+    state.save()
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +374,7 @@ def stage1_turn(state: PipelineState, chapter: str, mode: str) -> None:
     # Gate failed: retry prompt (handoff/server) or hard fail (mock).
     if mode == "mock":
         raise HardFail(f"Stage 1 PLAN.md gate failed for {chapter}:\n" + "\n".join(errors))
-    dispatch(mode, state, chapter, 1, feedback="\n".join(errors))
+    dispatch(mode, state, chapter, 1, feedback="\n".join(errors), is_retry=True)
 
 
 # ---------------------------------------------------------------------------
@@ -411,11 +429,15 @@ def stage2_turn(state: PipelineState, chapter: str, mode: str) -> None:
         )
     elif not visual.exists():
         # handoff/server: builder agent writes build_notebook.py + runs it.
-        dispatch(mode, state, chapter, 2)
+        # If a critique cycle forced this rebuild, the critic's improvements
+        # are persisted feedback the builder MUST apply.
+        dispatch(mode, state, chapter, 2,
+                 feedback=state.data.get("critique_feedback") or "")
     else:
         # Worker already produced the notebook; ensure provenance builder exists.
         if not builder.exists() and mode != "mock":
-            dispatch(mode, state, chapter, 2)
+            dispatch(mode, state, chapter, 2,
+                     feedback=state.data.get("critique_feedback") or "")
 
     attempt = state.retry("build_schema")
     passed, errors = validate_notebook(visual, builder, executed=False)
@@ -430,7 +452,10 @@ def stage2_turn(state: PipelineState, chapter: str, mode: str) -> None:
             state.save()
             raise HardFail(f"build_schema budget exhausted ({chapter}): " + "; ".join(errors))
         state.save()
-        dispatch(mode, state, chapter, 2, feedback="\n".join(errors))
+        gate_feedback = "\n".join(errors)
+        prior = state.data.get("critique_feedback") or ""
+        dispatch(mode, state, chapter, 2, is_retry=True,
+                 feedback="\n\n".join(p for p in (prior, gate_feedback) if p))
         return  # unreachable in handoff; server returns and the loop re-gates
 
     # --- execute (mock or nbconvert) ---
@@ -460,6 +485,7 @@ def stage2_turn(state: PipelineState, chapter: str, mode: str) -> None:
     state.note_artifact("build_notebook.py", builder)
     state.set_flag("awaiting_desktop", False)
     state.data["pending_prompt"] = None
+    state.data["critique_feedback"] = None  # consumed by this rebuild
     state.stage = "VERIFIED"
     state.save()
     info(f"{chapter}: Stage 2 PASS -> VERIFIED")
@@ -481,7 +507,9 @@ def _exec_retry(state: PipelineState, chapter: str, mode: str, feedback: str) ->
     state.save()
     if mode == "mock":
         raise HardFail(f"Stage 2 execution failed for {chapter}:\n{feedback}")
-    dispatch(mode, state, chapter, 2, feedback=feedback, retry_key="exec")
+    prior = state.data.get("critique_feedback") or ""
+    dispatch(mode, state, chapter, 2, is_retry=True, retry_key="exec",
+             feedback="\n\n".join(p for p in (prior, feedback) if p))
 
 
 # ---------------------------------------------------------------------------
@@ -491,14 +519,16 @@ def _exec_retry(state: PipelineState, chapter: str, mode: str, feedback: str) ->
 def dispatch(mode: str, state: PipelineState, chapter: str, stage: int,
              feedback: str = "", chunk_note: str = "",
              retry_key: str | None = None,
-             chunk_index: int | None = None) -> None:
+             chunk_index: int | None = None,
+             is_retry: bool = False) -> None:
     if mode == "server":
         dispatch_server(state, chapter, stage, feedback=feedback,
-                        chunk_note=chunk_note, chunk_index=chunk_index)
+                        chunk_note=chunk_note, chunk_index=chunk_index,
+                        retry_key=retry_key, is_retry=is_retry)
         return  # server returns synchronously; gate re-checked by caller loop
     emit_handoff_prompt(state, chapter, stage, feedback=feedback,
                         chunk_note=chunk_note, retry_key=retry_key,
-                        chunk_index=chunk_index)
+                        chunk_index=chunk_index, is_retry=is_retry)
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +601,8 @@ def stage3_turn(state: PipelineState, chapter: str, mode: str) -> None:
         if mode == "mock":
             raise HardFail(f"Stage 3 CRITIQUE.json gate failed for {chapter}:\n" + "\n".join(errors))
         critique.unlink(missing_ok=True)
-        dispatch(mode, state, chapter, 3, feedback="\n".join(errors))
+        dispatch(mode, state, chapter, 3, feedback="\n".join(errors),
+                 is_retry=True)
         return
 
     data = json.loads(critique.read_text())
@@ -580,6 +611,7 @@ def stage3_turn(state: PipelineState, chapter: str, mode: str) -> None:
 
     if data["approved"] and data["score"] >= 9:
         state.stage = "CRITIQUED"
+        state.data["critique_feedback"] = None  # nothing left to feed back
         state.save()
         state.stage = "READY_FOR_REVIEW"
         state.set_flag("awaiting_desktop", False)
@@ -613,9 +645,23 @@ def stage3_turn(state: PipelineState, chapter: str, mode: str) -> None:
     state.begin_critique_cycle()
     critique.unlink(missing_ok=True)
     state.clear_artifact("CRITIQUE.json")
+    # Invalidate the stale Stage 2 artifacts: the builder must regenerate
+    # build_notebook.py's output incorporating the improvements, and the
+    # executed notebook must reflect the new code (mirrors the stale-artifact
+    # removal in _exec_retry). Without this, stage2_turn sees the old visual
+    # notebook, re-passes the gate as a no-op, and the feedback never reaches
+    # the builder.
+    for name in (f"{chapter}_visual.ipynb", f"{chapter}_executed.ipynb",
+                 f"{chapter}_critique_view.ipynb"):
+        (chdir / name).unlink(missing_ok=True)
+        state.clear_artifact(name)
+    # Persist the critic's improvements so the builder dispatch (and any
+    # build_schema/exec retries during this rebuild) carry them as feedback.
+    state.data["critique_feedback"] = improvements
     state.stage = "PLANNED"
     state.save()
-    info(f"{chapter}: critique rejected (cycle {cycles}); rebuilding at Stage 2")
+    info(f"{chapter}: critique rejected (cycle {cycles}); rebuilding at Stage 2 "
+         f"with {len(data['improvements'])} improvement(s) as builder feedback")
 
 
 # ---------------------------------------------------------------------------
@@ -829,8 +875,8 @@ def cmd_compile(args: argparse.Namespace) -> int:
                 warn("Stage 5 gate failed in mock mode:\n" + "\n".join(errors))
                 return EXIT_FAIL
             write_log(chapter, 5, attempt, "feeding stderr back to compiler")
-            attempt = state.retry("manim")
-            emit_handoff_prompt(state, chapter, 5, feedback="\n".join(errors))
+            emit_handoff_prompt(state, chapter, 5, feedback="\n".join(errors),
+                                is_retry=True)
             return EXIT_AWAITING
     except PipelinePause as exc:
         info(f"Paused (AWAITING_DESKTOP): {exc}")
@@ -912,6 +958,8 @@ def cmd_reset(args: argparse.Namespace) -> int:
         for n in drop_hashes:
             data["artifact_hashes"].pop(n, None)
         data["flags"]["max_critique_cycles_reached"] = False
+        if stage <= 3:
+            data["critique_feedback"] = None  # stale critique improvements dropped
     if stage == 5:
         data["retries"]["manim"] = 0
         for n in ("index.html", "scene.js", "manim_scenes.py"):
