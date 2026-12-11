@@ -23,10 +23,10 @@ source of truth.
   - any server-side or GUI backend (no `plotly.offline` file writing, no
     `matplotlib.use("TkAgg")`).
 - **Colab safety — REQUIRED in code cells:** the notebook must import
-  `plotly.graph_objects` (or `plotly.express`) and `ipywidgets`
-  (`import ipywidgets as widgets` or `from ipywidgets import ...`).
+  `plotly.graph_objects` (or `plotly.express`).
 - **Interactivity:** the executed notebook must contain interactive outputs —
-  in practice a plotly Figure and/or ipywidgets must appear in a cell.
+  in practice a plotly Figure (`application/vnd.plotly.v1+json`) must appear
+  in a cell, using native client-side Plotly `sliders` (`method="restyle"`).
 
 ## Builder Script Contract
 
@@ -59,31 +59,68 @@ print(f"wrote {out}")
 - Each visualization from `PLAN.md` gets: a markdown cell stating the
   equation and what the sliders do, then ONE code cell.
 - Use `plotly.graph_objects` for 3D (`Scene` with `Surface`/`Scatter3d`) or
-  `go.Figure` for 2D, and `ipywidgets.interact` (or `interactive`) to bind
-  sliders. Example pattern:
+  `go.Figure` for 2D, with **native client-side Plotly `sliders`**
+  (`method="restyle"` targeting ONLY the active trace indices) and top-level
+  `fig.show()`. Add static background/sibling traces once before the active
+  trace(s) so sliders never recreate traces or re-initialize Plotly.js.
+  **NEVER use `ipywidgets.interact` / `@interact` with `fig.show()`** (it
+  destroys and rebuilds the ~3.5 MB Plotly iframe on every tick, causing
+  severe lag, flickering, and blank-plot sandbox failures in Google Colab).
+  Pin `pio.renderers.default = 'plotly_mimetype'` off-Colab for fast
+  `nbconvert` execution. Example pattern:
 
 ```python
 import numpy as np
 import plotly.graph_objects as go
-from ipywidgets import interact, FloatSlider
+import plotly.io as pio
 
-@interact(a=FloatSlider(value=1.0, min=0.1, max=3.0, step=0.1))
-def show(a=1.0):
-    x = np.linspace(-5, 5, 60)
-    y = np.linspace(-5, 5, 60)
-    X, Y = np.meshgrid(x, y)
-    Z = a * np.sin(X) * np.cos(Y)
-    fig = go.Figure(go.Surface(z=Z, x=x, y=y))
-    fig.update_layout(scene=dict(xaxis_title="x", yaxis_title="y",
-                                 zaxis_title="z"),
-                      title=f"z = {a} sin(x) cos(y)")
-    fig.show()
+try:
+    import google.colab  # noqa: F401
+except ImportError:
+    pio.renderers.default = "plotly_mimetype"
+
+x = np.linspace(-2 * np.pi, 2 * np.pi, 500)
+c_values = np.round(np.arange(-4.0, 4.1, 0.1), 1)
+
+fig = go.Figure()
+for cs in (-3, -2, -1, 1, 2, 3):
+    fig.add_trace(go.Scatter(
+        x=x, y=np.sin(x) + cs, mode="lines",
+        line=dict(color="lightgray", width=1),
+        showlegend=False, hoverinfo="skip",
+    ))
+
+# Active traces at indices 6 and 7
+fig.add_trace(go.Scatter(
+    x=x, y=np.sin(x), mode="lines",
+    line=dict(color="crimson", width=3),
+    name="y = sin x + 0.0",
+))
+fig.add_trace(go.Scatter(
+    x=[0.0], y=[0.0], mode="markers",
+    marker=dict(color="crimson", size=10, symbol="circle-open", line=dict(width=2)),
+    showlegend=False, hoverinfo="skip",
+))
+
+steps = [
+    dict(
+        method="restyle",
+        args=[{"y": [np.sin(x) + c, [c]], "name": [f"y = sin x + {c:.1f}", ""]}, [6, 7]],
+        label=f"{c:.1f}",
+    )
+    for c in c_values
+]
+fig.update_layout(
+    title="Integral curves of y' = cos x (family y = sin x + c)",
+    xaxis_title="x", yaxis_title="y", template="plotly_white",
+    sliders=[dict(active=40, currentvalue={"prefix": "c = "}, pad={"t": 50}, steps=steps)],
+)
+fig.show()
 ```
 
-- Keep cells self-contained (imports at top of first code cell; each later
-  cell may rely on earlier cells only).
+- Keep cells self-contained (imports at top of each code cell).
 - No `%pip install`; everything must run on Colab's preinstalled stack
-  (numpy, plotly, ipywidgets, scipy, sympy).
+  (numpy, plotly, scipy, sympy).
 
 ## Failure Feedback
 

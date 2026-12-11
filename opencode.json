@@ -1,22 +1,26 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "instructions": [
-    "AGENTS.md"
+    "AGENTS.md",
+    "IMPLEMENT.md"
   ],
+  "tools": {
+    "task": false
+  },
   "provider": {
     "llama-local": {
       "name": "Server Mac (llama.cpp)",
       "npm": "@ai-sdk/openai-compatible",
       "options": {
-        "baseURL": "http://127.0.0.1:9931/v1",
+        "baseURL": "http://100.114.113.98:9931/v1",
         "apiKey": "local"
       },
       "models": {
         "Qwen4-35B-A3B": {
           "name": "Qwen4-35B-A3B (35B total / 3B active MoE)",
           "limit": {
-            "context": 65536,
-            "output": 8192
+            "context": 240000,
+            "output": 16384
           }
         }
       }
@@ -25,40 +29,55 @@
   "model": "llama-local/Qwen4-35B-A3B",
   "agent": {
     "visualizer": {
-      "description": "Reads chapter markdown, writes PLAN.md visual plans. Read-only except PLAN.md. No shell.",
-      "mode": "subagent",
+      "description": "Reads chapter markdown, writes PLAN.md visual plans. Read-only except PLAN.md. No shell, no subagents.",
+      "mode": "primary",
       "tools": {
         "bash": false,
+        "task": false,
         "write": true,
         "edit": false,
         "read": true
       }
     },
     "builder": {
-      "description": "Writes build_notebook.py and generates interactive .ipynb notebooks. Scoped to workspace files.",
-      "mode": "subagent",
+      "description": "Writes build_notebook.py and generates interactive .ipynb notebooks. Scoped to workspace files. No subagents.",
+      "mode": "primary",
       "tools": {
         "bash": true,
+        "task": false,
         "write": true,
         "edit": true,
         "read": true
       }
     },
     "critic": {
-      "description": "Reads executed notebooks (critique view), writes CRITIQUE.json. Read-only except CRITIQUE.json. No shell.",
-      "mode": "subagent",
+      "description": "Reads executed notebooks (critique view), writes CRITIQUE.json. Read-only except CRITIQUE.json. No shell, no subagents.",
+      "mode": "primary",
       "tools": {
         "bash": false,
+        "task": false,
         "write": true,
         "edit": false,
         "read": true
       }
     },
+    "synthesizer": {
+      "description": "Reads 01_chapters/ and PLAN.md, writes zero-code pure-LaTeX theory_notes/chXX.md with Colab links. No shell, no subagents.",
+      "mode": "primary",
+      "tools": {
+        "bash": false,
+        "task": false,
+        "write": true,
+        "edit": true,
+        "read": true
+      }
+    },
     "compiler": {
-      "description": "Writes Three.js web port and Manim scene source under 04_web_port/. Scoped to workspace files; orchestrator runs manim.",
-      "mode": "subagent",
+      "description": "Writes Three.js web port and Manim scene source under 04_web_port/. Scoped to workspace files; orchestrator runs manim. No subagents.",
+      "mode": "primary",
       "tools": {
         "bash": true,
+        "task": false,
         "write": true,
         "edit": true,
         "read": true
@@ -66,6 +85,9 @@
     }
   },
   "permission": {
+    "task": {
+      "*": "deny"
+    },
     "skill": {
       "*": "allow"
     }

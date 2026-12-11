@@ -30,6 +30,7 @@ RETRY_BUDGETS = {
     "exec": 3,
     "critique_schema": 1,
     "critique_cycles": 2,
+    "theory": 2,
     "manim": 3,
 }
 # build_schema and exec reset only when entering a new critique-driven rebuild

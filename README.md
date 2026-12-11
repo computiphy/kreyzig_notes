@@ -41,8 +41,9 @@ cp ~/Downloads/advanced-engineering-mathematics*.pdf 00_raw_pdf/
    Stage 1  PLAN          visualizer agent  → 02_draft_workspace/<chXX>/PLAN.md
    Stage 2  BUILD         builder agents    → 02_draft_workspace/<chXX>/*.ipynb
    Stage 3  CRITIQUE      critic agents     → 02_draft_workspace/<chXX>/CRITIQUE.json
-   Stage 4  COMPILE       compiler agents   → 04_web_port/<chXX>/ + manim render
-   Stage 5  PUBLISH       render_html.py    → 05_standalone_html/index.html
+   Stage 4  THEORY        synthesizer agent → theory_notes/<chXX>.md (AGENTS.md §3)
+   Stage 5  COMPILE       compiler agents   → 04_web_port/<chXX>/ + manim -ql -a render
+   Stage 6  PUBLISH       render_html.py & render_video_html.py → 05_standalone_html/ & 06_video_purposed_html/
 ```
 
 Each stage: agents produce artifacts → Python validators gate them → on
@@ -69,22 +70,9 @@ Run the validator unit tests:
 - **Chapter 1 chunking:** chapter text > 25,000 est. tokens is chunked at
   `## N.N` section boundaries with ~12,000-token caps (§3 Stage 1 guardrail).
 
-## Deferred dependencies (Stage 4 only)
+## Manim, FFmpeg & LaTeX environment
 
-`manim` and `ffmpeg` are **not currently installed** on this machine
-(no Homebrew, no admin access). The pipeline runs Stages 0–3 and Stage 5
-fine without them. To enable the web-port compile step:
-
-```bash
-# requires admin / package manager access
-brew install pycairo ffmpeg pkgs/librsvg    # macOS
-# or on Debian/Ubuntu:
-# sudo apt install python3-cairo-dev libcairo2-dev libpango1.0-dev ffmpeg texlive-latex-extra
-.venv/bin/pip install manim
-```
-
-Until then, the orchestrator flags Stage 4 artifacts as *mock/unrendered* and
-the publish stage skips Manim embedding.
+User-space tools are installed without Homebrew/admin via `micromamba` (`kreyszig-manim` env: `manim` 0.22.1, `ffmpeg` 9.1) and `TinyTeX` (`~/Library/TinyTeX`: `latex`, `pdflatex`, `dvisvgm`), symlinked into `.venv/bin/`. Run `.venv/bin/python orchestrator.py compile <chXX>` to render all Manim scenes (`manim -ql -a`) and automatically build `06_video_purposed_html/<chXX>.html`.
 
 ## Directory map
 
@@ -96,7 +84,8 @@ the publish stage skips Manim embedding.
 | `02_draft_workspace/` | PLAN.md, notebooks, CRITIQUE.json, state.json | tracked |
 | `03_reviewed_notebooks/` | approved notebooks | tracked |
 | `04_web_port/` | Three.js + Manim sources | tracked |
-| `05_standalone_html/` | final self-contained HTML | tracked |
+| `05_standalone_html/` | standalone theory HTML | tracked |
+| `06_video_purposed_html/` | theory + embedded Colab Plotly graphs + Manim `.mp4` hub | tracked |
 | `theory_notes/` | zero-code theory markdown (Quarto-free, standalone) | tracked |
 | `colab_sandbox/` | notebooks pushed for Colab badges | tracked |
 | `orchestrator.py`, `ingest.py`, `validators.py`, `render_html.py` | pipeline code | tracked |

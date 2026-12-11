@@ -550,3 +550,25 @@ class TestStandaloneHtml:
         ok, errors = validators.validate_standalone_html(html, md)
         assert ok, errors
         assert "$x_{1} * y^{2}$" in html.read_text()
+
+
+class TestTheoryNote:
+    def test_good_theory_note_passes(self, tmp_path):
+        md = tmp_path / "ch01.md"
+        md.write_text(GOOD_THEORY_MD)
+        ok, errors = validators.validate_theory_note(md)
+        assert ok, errors
+
+    def test_fenced_code_block_fails(self, tmp_path):
+        md = tmp_path / "ch01.md"
+        md.write_text(GOOD_THEORY_MD + "\n```python\nprint(1)\n```\n")
+        ok, errors = validators.validate_theory_note(md)
+        assert not ok
+        assert any("zero-code" in e for e in errors)
+
+    def test_missing_colab_badge_fails(self, tmp_path):
+        md = tmp_path / "ch01.md"
+        md.write_text(GOOD_THEORY_MD.replace("colab.research.google.com", "example.invalid"))
+        ok, errors = validators.validate_theory_note(md)
+        assert not ok
+        assert any("Colab" in e for e in errors)

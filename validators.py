@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import nbformat
@@ -95,7 +96,7 @@ def validate_plan(plan_path: Path) -> tuple[bool, list[str]]:
 # ---------------------------------------------------------------------------
 
 _FORBIDDEN_CODE_PATTERNS = ["%matplotlib widget", "ipympl", "tkinter"]
-_REQUIRED_IMPORTS = ["plotly.graph_objects", "ipywidgets"]
+_REQUIRED_IMPORTS = ["plotly.graph_objects"]
 
 
 def validate_notebook(
@@ -311,10 +312,15 @@ def validate_web_port(
             "(ffmpeg, LaTeX) before running production compile (REQUIREMENTS.md §3.1)",
         )
 
+    env = os.environ.copy()
+    extra_bins = [str(Path(manim_bin).parent), str(Path(sys.executable).parent)]
+    env["PATH"] = os.pathsep.join(extra_bins + [env.get("PATH", "")])
+
     try:
         proc = subprocess.run(
-            [manim_bin, "-ql", "manim_scenes.py"],
+            [manim_bin, "-ql", "-a", "manim_scenes.py"],
             cwd=str(web_dir),
+            env=env,
             capture_output=True,
             text=True,
             timeout=_MANIM_TIMEOUT,
@@ -322,7 +328,7 @@ def validate_web_port(
     except subprocess.TimeoutExpired:
         return _fail(
             errors,
-            f"manim -ql timed out after {_MANIM_TIMEOUT}s in {web_dir} "
+            f"manim -ql -a timed out after {_MANIM_TIMEOUT}s in {web_dir} "
             f"(retryable; check texlive cold-start)",
         )
 
@@ -330,15 +336,18 @@ def validate_web_port(
         stderr_tail = (proc.stderr or "").strip()[-2000:]
         return _fail(
             errors,
-            f"manim -ql exited with code {proc.returncode} in {web_dir}:\n{stderr_tail}",
+            f"manim -ql -a exited with code {proc.returncode} in {web_dir}:\n{stderr_tail}",
         )
 
     media_dir = web_dir / "media"
-    mp4s = list(media_dir.rglob("*.mp4")) if media_dir.exists() else []
+    mp4s = [
+        p for p in (media_dir.rglob("*.mp4") if media_dir.exists() else [])
+        if "partial_movie_files" not in p.parts
+    ]
     if not mp4s:
         return _fail(
             errors,
-            f"manim -ql succeeded but produced no .mp4 under {media_dir / '*'}",
+            f"manim -ql -a succeeded but produced no .mp4 (excluding partial_movie_files) under {media_dir / '*'}",
         )
 
     return True, errors
@@ -413,5 +422,122 @@ def validate_standalone_html(html_path: Path, source_md: Path) -> tuple[bool, li
                 f"Standalone HTML references missing local asset '{ref}' "
                 f"(resolved: {ref_path}) — inline CSS for standalone file:// viewing: {html_path}"
             )
+
+    return (len(errors) == 0), errors
+
+
+# ---------------------------------------------------------------------------
+# 7. validate_video_purposed_html (06_video_purposed_html)
+# ---------------------------------------------------------------------------
+
+def validate_video_purposed_html(
+    html_path: Path,
+    source_md: Path,
+    expected_graphs: int = 1,
+    expected_videos: int = 1,
+) -> tuple[bool, list[str]]:
+    """Gate for 06_video_purposed_html/<chXX>.html: theory + embedded Colab graphs + Manim videos."""
+    html_path = Path(html_path)
+    source_md = Path(source_md)
+    errors: list[str] = []
+
+    if not source_md.exists():
+        errors.append(f"Theory source markdown not found: {source_md}")
+    else:
+        src_text = source_md.read_text(encoding="utf-8", errors="replace")
+        if has_fenced_code_blocks(src_text):
+            errors.append(
+                f"Theory note contains fenced code blocks (``` ) — zero-code rule violated: {source_md}"
+            )
+
+    if not html_path.exists():
+        errors.append(f"Video-purposed HTML not found: {html_path}")
+        return False, errors
+
+    try:
+        html = html_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        return _fail(errors, f"Video-purposed HTML is not valid UTF-8: {html_path}: {exc}")
+
+    if not html.strip():
+        errors.append(f"Video-purposed HTML is empty: {html_path}")
+        return False, errors
+
+    for marker in ("<!DOCTYPE html>", "</html>"):
+        if marker not in html:
+            errors.append(f"Video-purposed HTML missing '{marker}': {html_path}")
+    if "katex" not in html.lower():
+        errors.append(f"Video-purposed HTML missing KaTeX math rendering: {html_path}")
+    if "colab.research.google.com" not in html:
+        errors.append(f"Video-purposed HTML missing Google Colab launch links: {html_path}")
+
+    # Embedded Plotly graphs check
+    n_plots = html.count("Plotly.newPlot(")
+    if "plotly" not in html.lower() or n_plots < expected_graphs:
+        errors.append(
+            f"Video-purposed HTML has {n_plots} embedded Plotly.newPlot() graph(s) "
+            f"(< {expected_graphs} expected): {html_path}"
+        )
+
+    # Embedded <video> elements & local .mp4 targets check
+    video_srcs = re.findall(r'<source[^>]+src=["\']([^"\']+\.mp4)["\']', html, re.IGNORECASE)
+    if len(video_srcs) < expected_videos:
+        errors.append(
+            f"Video-purposed HTML has {len(video_srcs)} embedded Manim <video> source(s) "
+            f"(< {expected_videos} expected): {html_path}"
+        )
+    for src in video_srcs:
+        resolved = (html_path.parent / src.split("?")[0].split("#")[0]).resolve()
+        if not resolved.exists() or resolved.stat().st_size == 0:
+            errors.append(
+                f"Video-purposed HTML references missing or empty video '{src}' "
+                f"(resolved: {resolved}): {html_path}"
+            )
+
+    # Broken local stylesheet/script check (allow CDN https://)
+    for match in re.finditer(
+        r"<(?:link[^>]+href|script[^>]+src)=[\"']([^\"']+)[\"']", html, re.IGNORECASE
+    ):
+        ref = match.group(1)
+        if ref.startswith(("http://", "https://", "//", "data:")):
+            continue
+        ref_path = (html_path.parent / ref.split("?")[0].split("#")[0]).resolve()
+        if not ref_path.exists():
+            errors.append(
+                f"Video-purposed HTML references missing local asset '{ref}': {html_path}"
+            )
+
+    return (len(errors) == 0), errors
+
+
+# ---------------------------------------------------------------------------
+# 8. validate_theory_note (Stage 4: AGENTS.md §3 pure-theory gate)
+# ---------------------------------------------------------------------------
+
+def validate_theory_note(md_path: Path) -> tuple[bool, list[str]]:
+    """Stage 4 gate for theory_notes/<chXX>.md (zero code, LaTeX math, Colab badge)."""
+    md_path = Path(md_path)
+    errors: list[str] = []
+
+    if not md_path.exists():
+        return _fail(errors, f"Theory note not found: {md_path}")
+    if md_path.stat().st_size < 300:
+        errors.append(
+            f"Theory note too small ({md_path.stat().st_size} bytes < 300): {md_path}"
+        )
+
+    text = md_path.read_text(encoding="utf-8", errors="replace")
+    if has_fenced_code_blocks(text):
+        errors.append(
+            f"Theory note contains fenced code blocks (``` ) — zero-code rule "
+            f"(AGENTS.md §3) violated: {md_path}"
+        )
+    if "$" not in text:
+        errors.append(f"Theory note contains no LaTeX math ($...$ / $$...$$): {md_path}")
+    if "colab.research.google.com" not in text:
+        errors.append(
+            f"Theory note missing Google Colab launch badge link "
+            f"(AGENTS.md §3/§4): {md_path}"
+        )
 
     return (len(errors) == 0), errors

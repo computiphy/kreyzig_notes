@@ -130,6 +130,7 @@ Persisted in `state.json` so crashes/resumes never silently reset counters:
 | `nbconvert --execute` runtime traceback | `exec` | `3` | Per Stage 2 pass (resets only when entering a new Stage 3 critique cycle) |
 | `CRITIQUE.json` malformed JSON / schema failure | `critique_schema` | `1` | Per Stage 3 pass |
 | Pedagogical score < 9 or `approved: false` | `critique_cycles` | `2` | Global per chapter; exhausting sets terminal state `NEEDS_HUMAN` |
+| `theory_notes/<chXX>.md` zero-code / math / Colab gate | `theory` | `2` | Per chapter (Stage 4) |
 | Stage 5 `validate_web_port()` / `manim -ql` failure | `manim` | `3` | Global per chapter |
 
 **Worked Worst-Case Retry Trace (Required Behavior):**
@@ -181,7 +182,7 @@ Every validator returns `(passed: bool, errors: list[str])` with exact, actionab
    * **Provenance:** `builder_py` exists, contains `import nbformat` (or `from nbformat`), and `ipynb_path.stat().st_mtime >= builder_py.stat().st_mtime`.
      * *Container Escape Hatch:* Skip only the `mtime` comparison when `KREYSZIG_SKIP_MTIME_CHECK=1` is set in the environment (for Docker volume sync / `git checkout` / copy workflows).
    * **Structure:** Parses via `nbformat.read(..., as_version=4)`; ≥ 2 markdown cells, ≥ 2 code cells.
-   * **Colab Safety (Code-Cells-Only):** Scan **only cells where `cell.cell_type == "code"`** for zero occurrences of `%matplotlib widget`, `ipympl`, or `tkinter` (markdown cells discussing why `ipympl` is avoided MUST NOT trigger a false failure). At least one code cell imports `plotly.graph_objects` and `ipywidgets`.
+   * **Colab Safety (Code-Cells-Only):** Scan **only cells where `cell.cell_type == "code"`** for zero occurrences of `%matplotlib widget`, `ipympl`, or `tkinter` (markdown cells discussing why `ipympl` is avoided MUST NOT trigger a false failure). At least one code cell imports `plotly.graph_objects` (using native Plotly `sliders` with `method="restyle"` and top-level `fig.show()`, never `@interact` / `ipywidgets.Output`).
    * **Executed Interactivity Check (`executed=True`):** At least one cell output contains MIME type `application/vnd.jupyter.widget-view+json` or `application/vnd.plotly.v1+json`.
 
 4. **`validate_critique(critique_path: Path)`:**
@@ -190,25 +191,29 @@ Every validator returns `(passed: bool, errors: list[str])` with exact, actionab
 
 5. **`validate_web_port(web_dir: Path, mock_manim: bool = False)`:**
    * `index.html`, `scene.js`, and `manim_scenes.py` exist under `web_dir` and are non-empty.
-   * When `mock_manim=False` (default for production `compile`): orchestrator runs `manim -ql manim_scenes.py` deterministically with **`cwd=web_dir`** and **`timeout=600`** (allowing for `texlive` cold-start on first render).
+   * When `mock_manim=False` (default for production `compile`): orchestrator runs `manim -ql -a manim_scenes.py` deterministically with **`cwd=web_dir`** and **`timeout=600`** (allowing for `texlive` cold-start on first render and rendering every top-level `Scene`).
      * Distinguish subprocess `TimeoutExpired` (retryable; log clear timeout diagnostic) from non-zero exit code (retryable; feed `stderr` back to `compiler`).
-     * Must exit `0` and produce ≥ 1 `.mp4` under `web_dir / "media"`.
+     * Must exit `0` and produce ≥ 1 final `.mp4` under `web_dir / "media"` (excluding `partial_movie_files/`).
    * When `mock_manim=True` (`--mock-agent` without `--real-manim`): create a deterministic dummy `.mp4` under `web_dir / "media"` and verify its presence so CI runs without `texlive`.
 
 6. **`validate_standalone_html(html_path: Path, source_md: Path)`:**
    * `source_md` passes the `AGENTS.md` zero-code check (zero fenced code blocks ` ``` `).
    * `html_path` exists, is valid UTF-8 HTML (`<!DOCTYPE html>` and `</html>` present), is non-empty, contains KaTeX math delimiters/assets and rendered Colab badge links, and has no broken local relative stylesheet/script dependencies (CSS is inlined for standalone `file://` viewing).
 
-### 5.3 `render_html.py` (Standalone HTML Theory Renderer — Replaces Quarto)
+7. **`validate_video_purposed_html(html_path: Path, source_md: Path, expected_graphs: int = 1, expected_videos: int = 1)`:**
+   * `source_md` passes the `AGENTS.md` zero-code check.
+   * `html_path` under `06_video_purposed_html/` is valid UTF-8 HTML with KaTeX math, Google Colab launch links (`colab.research.google.com`), `>= expected_graphs` embedded `Plotly.newPlot(...)` graphs from the verified Colab notebook, and `>= expected_videos` `<source src="...mp4">` elements pointing to existing non-empty `.mp4` videos under `06_video_purposed_html/media/<chXX>/`.
 
-* **CLI:** `python render_html.py [<chXX>] [--all]`
-* **Input / Output:** Reads `theory_notes/<chXX>.md` and writes `05_standalone_html/<chXX>.html` (plus `05_standalone_html/index.html` listing all rendered chapters) using atomic `write(.tmp)` → `os.replace()`.
-* **Self-Contained Design:**
-  * Zero dependency on Quarto (`_quarto.yml` is NOT used).
-  * Embeds responsive typography CSS directly in `<style>` so every `.html` file opens cleanly directly from disk (`file://`) or any static file host.
-  * Preserves `$...$` and `$$...$$` LaTeX math expressions cleanly before Markdown-to-HTML conversion (avoiding underscore/asterisk mangling inside math blocks) and renders them via KaTeX.
-  * Preserves Google Colab launch badges and automatically links to `../04_web_port/<chXX>/index.html` if Stage 5 has been compiled for that chapter.
-* **Post-Render Gate:** Runs `validators.validate_standalone_html(html_path, source_md)` immediately after writing.
+### 5.3 `render_html.py` & `render_video_html.py` (Standalone & Video-Purposed HTML Renderers)
+
+* **`render_html.py` (`05_standalone_html/`):**
+  * **CLI:** `python render_html.py [<chXX>] [--all]`
+  * **Input / Output:** Reads `theory_notes/<chXX>.md` and writes `05_standalone_html/<chXX>.html` (plus `05_standalone_html/index.html`) using atomic `write(.tmp)` → `os.replace()`, with inlined CSS, KaTeX math protection, Colab badges, and optional `04_web_port/<chXX>/index.html` link.
+  * **Post-Render Gate:** Runs `validators.validate_standalone_html(html_path, source_md)`.
+* **`render_video_html.py` (`06_video_purposed_html/`):**
+  * **CLI:** `python render_video_html.py [<chXX>] [--all]`
+  * **Input / Output:** Combines `theory_notes/<chXX>.md` (zero-code theory + Colab links/exercises), interactive Plotly.js graphs extracted from `03_reviewed_notebooks/<chXX>_visual.ipynb` (or `02_draft_workspace/<chXX>/<chXX>_executed.ipynb`), and rendered Manim `.mp4` videos copied from `04_web_port/<chXX>/media/` into `06_video_purposed_html/media/<chXX>/`, writing `06_video_purposed_html/<chXX>.html` and `06_video_purposed_html/index.html` atomically.
+  * **Post-Render Gate:** Runs `validators.validate_video_purposed_html(...)`.
 
 ### 5.4 `orchestrator.py` (State Machine & CLI)
 
@@ -218,10 +223,12 @@ Every validator returns `(passed: bool, errors: list[str])` with exact, actionab
     * **Desktop Server API Mode (optional, `OPENCODE_SERVER_URL` set):** Dispatches prompt packets directly to OpenCode Desktop's local HTTP server (`urllib.request`) across Stages 1–3 in a single unattended run.
     * **CI Mock Mode (`--mock-agent`):** Swaps the OpenCode Desktop worker for deterministic fixture writers so the entire state machine can be CI-tested without an LLM or GUI.
   * `approve <chXX> [--force]` — Promotes `chXX_executed.ipynb` to `03_reviewed_notebooks/chXX_visual.ipynb` (and optionally exports Colab-ready notebooks to `colab_sandbox/` per `AGENTS.md`). Refuses `NEEDS_HUMAN` unless `--force` is passed.
-  * `compile <chXX> [--mock-agent] [--real-manim] [--copy]` — Acquires `.lock`, runs Stage 5 under orchestrator-owned retry loop (`retries.manim <= 3`), using the same Desktop Handoff / `OPENCODE_SERVER_URL` / `--mock-agent` worker dispatch plus local `manim -ql` verification. `--real-manim` (or `KREYSZIG_REAL_MANIM=1`) forces actual `manim -ql` execution even in mock mode.
+  * `synthesize <chXX> [--mock-agent] [--copy]` — Acquires `.lock`, runs Stage 4 (`synthesizer` worker with `theory-synthesizer/SKILL.md` implementing `AGENTS.md` §3) to produce and validate `theory_notes/<chXX>.md` under `retries.theory <= 2`.
+  * `compile <chXX> [--mock-agent] [--real-manim] [--copy]` — Acquires `.lock`; in non-mock mode ensures Stage 4 `theory_notes/<chXX>.md` is synthesized & valid first, then runs Stage 5 under orchestrator-owned retry loop (`retries.manim <= 3`), running `manim -ql -a` whenever `mode != "mock"` (or `--real-manim` / `KREYSZIG_REAL_MANIM=1`). In non-mock mode, automatically invokes `render_video_html.py <chXX>` to update `06_video_purposed_html/<chXX>.html`.
   * `render-html [<chXX> | --all]` — Invokes `render_html.py` + `validate_standalone_html()` to build standalone HTML theory pages under `05_standalone_html/` without Quarto.
-  * `status` — Prints table: `Chapter | Stage | Retries (P/BS/Ex/CS/CC/M) | Flags | Pending Prompt`. Renders `NEEDS_HUMAN` in a visually distinct highlighted state (e.g., `[! NEEDS_HUMAN !]` / ANSI highlight) and clearly shows `AWAITING_DESKTOP` prompt paths when paused.
-  * `reset <chXX> --from-stage 1|2|3|5` — Clears downstream artifacts, hashes, `pending_prompt`, and stage counters.
+  * `render-video-html [<chXX> | --all]` — Invokes `render_video_html.py` + `validate_video_purposed_html()` to build `06_video_purposed_html/<chXX>.html` (theory + embedded Colab Plotly graphs + Colab launch links + embedded Manim `.mp4` videos).
+  * `status` — Prints table: `Chapter | Stage | Retries (P/BS/Ex/CS/CC/T/M) | Flags | Pending Prompt`. Renders `NEEDS_HUMAN` in a visually distinct highlighted state (e.g., `[! NEEDS_HUMAN !]` / ANSI highlight) and clearly shows `AWAITING_DESKTOP` prompt paths when paused.
+  * `reset <chXX> --from-stage 1|2|3|4|5` — Clears downstream artifacts, hashes, `pending_prompt`, and stage counters (`--from-stage 4` clears `theory_notes/<chXX>.md`, rendered HTML, and Stage 5 outputs).
     * **Stage 5 Reset Scope:** `reset <chXX> --from-stage 5` MUST delete `04_web_port/<chXX>/` (except any `logs/` subdirectory) in addition to resetting `retries.manim` and Stage 5 state.
     * **Log Preservation:** **All resets preserve `02_draft_workspace/<chXX>/logs/` unconditionally.**
 
@@ -246,7 +253,7 @@ Every validator returns `(passed: bool, errors: list[str])` with exact, actionab
 Each `.opencode/skills/<name>/SKILL.md` is read by `orchestrator.py` and inlined directly into the rendered prompt (alongside absolute input/output paths and `<chXX>`). Keep each skill concise and include one worked example:
 
 * **`kreyszig-visualizer/SKILL.md`:** Complete worked `## Section 1.1: Basic Concepts. Modeling` example showing exact `### Theorems & Key Concepts`, `### Visualization`, `**Type:**`, `**Equation:**`, `**Sliders:**`, and `**Aha! Edge Case:**` formatting.
-* **`colab-builder/SKILL.md`:** 15-line worked `build_notebook.py` snippet demonstrating `nbformat.v4.new_notebook()`, `@interact`, `plotly.graph_objects`, and `nbformat.write()`.
+* **`colab-builder/SKILL.md`:** Worked `build_notebook.py` snippet demonstrating `nbformat.v4.new_notebook()`, `plotly.graph_objects` with native client-side `sliders` (`method="restyle"` targeting only active trace indices), and `nbformat.write()`.
 * **`pedagogical-critic/SKILL.md`:** Worked `CRITIQUE.json` examples (both failing and passing) and explicit prohibition against Markdown code fences around the JSON file content.
 * **`web-port-compiler/SKILL.md`:** Minimal Three.js ES-module import map snippet and minimal Manim Community `Scene` class template. Document that the orchestrator runs `manim -ql` (`cwd=web_dir`, `timeout=600s`) and feeds back any `stderr`, so the agent only writes clean source files.
 

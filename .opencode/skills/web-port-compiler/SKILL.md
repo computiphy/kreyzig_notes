@@ -6,12 +6,14 @@ worker turn writes the interactive web port for chapter `chXX` into
 
 1. `index.html` — standalone page that loads Three.js as an ES module.
 2. `scene.js` — Three.js scene code (ES module, no build step).
-3. `manim_scenes.py` — Manim Community `Scene` class(es) rendering the
-   chapter's key equations as animations.
+3. `manim_scenes.py` — multiple detailed, comprehensive Manim Community `Scene`
+   classes rendering the chapter's key equations, geometric intuition, and
+   worked examples as animations.
 
-The orchestrator then runs `manim -ql manim_scenes.py` with `cwd` set to
-this directory and feeds any stderr back to you. Write clean, runnable
-source only.
+The orchestrator runs `manim -ql -a manim_scenes.py` with `cwd` set to this
+directory (rendering every top-level `Scene`), feeds any stderr back to you,
+and embeds the final `.mp4` videos into `06_video_purposed_html/`. Write
+clean, runnable source only.
 
 ## Hard Constraints (checked by `validators.validate_web_port`)
 
@@ -72,11 +74,14 @@ class ChXXKeyEquation(Scene):
         self.wait(1)
 ```
 
-- Animate each major equation from PLAN.md with `MathTex` + `Write`/
-  `Transform`/`FadeIn`; label axes/terms when helpful.
-- Must run headless with `manim -ql manim_scenes.py` in the chapter's web
-  directory. If the orchestrator returns manim stderr, fix exactly the
-  syntax/attribute errors it reports (e.g. removed Manim CE API names).
+- Write **multiple comprehensive `Scene` classes** covering the major sections
+  of `PLAN.md` (combining `Axes`/`NumberPlane`, plotted solution curves, slope
+  ticks/vectors, step-by-step `MathTex` derivations, and `Write`/`Create`/
+  `FadeIn`/`Transform` animations) rather than a single static title card.
+- Must run non-interactively with `manim -ql -a manim_scenes.py` in the
+  chapter's web directory. If the orchestrator returns manim stderr, fix
+  exactly the syntax/attribute errors it reports (e.g. removed Manim CE API
+  names).
 
 ## Failure Feedback Loop
 

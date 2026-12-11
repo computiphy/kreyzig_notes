@@ -459,3 +459,48 @@ def test_second_cycle_stage3_dispatch_does_not_exhaust_budget(workspace: Path) -
     assert "Retry budget exhausted" not in proc.stderr + proc.stdout
     assert read_state(workspace)["retries"]["critique_schema"] == 0
     assert (cd / "prompts" / "ch01_stage3_attempt0.prompt.md").exists()
+
+
+def test_synthesize_mock_and_reset_stage_4(workspace: Path) -> None:
+    """Stage 4 synthesize --mock-agent writes & gates theory_notes/ch01.md; reset --from-stage 4 clears it."""
+    run_mock_happy(workspace)
+    run_orch(workspace, "approve", "ch01", expect=0)
+    run_orch(workspace, "synthesize", "ch01", "--mock-agent", expect=0)
+
+    theory = workspace / "theory_notes" / "ch01.md"
+    assert theory.exists()
+    state = read_state(workspace)
+    assert "theory_notes/ch01.md" in state["artifact_hashes"]
+
+    run_orch(workspace, "reset", "ch01", "--from-stage", "4", expect=0)
+    assert not theory.exists()
+    state = read_state(workspace)
+    assert "theory_notes/ch01.md" not in state["artifact_hashes"]
+    assert state["retries"]["theory"] == 0
+    assert state["stage"] == "APPROVED"
+
+
+def test_synthesize_handoff_emits_prompt_and_retries_on_code(workspace: Path) -> None:
+    """Stage 4 handoff emits prompt, rejects fenced code blocks, and passes on clean note."""
+    import shutil
+    run_mock_happy(workspace)
+    run_orch(workspace, "approve", "ch01", expect=0)
+
+    run_orch(workspace, "synthesize", "ch01", expect=2)
+    state = read_state(workspace)
+    assert state["flags"]["awaiting_desktop"] is True
+    prompt = Path(state["pending_prompt"])
+    assert prompt.exists()
+    assert "Zero Code" in prompt.read_text(encoding="utf-8")
+
+    # Bad theory note with fenced code triggers retry (executes once, bumps theory retry)
+    theory = workspace / "theory_notes" / "ch01.md"
+    theory.parent.mkdir(parents=True, exist_ok=True)
+    theory.write_text("# Bad Note\n\n$x=1$\n\n```python\nprint(1)\n```\n", encoding="utf-8")
+    run_orch(workspace, "synthesize", "ch01", expect=2)
+    assert read_state(workspace)["retries"]["theory"] == 1
+
+    # Clean theory note passes
+    shutil.copyfile(FIXTURES / "theory_note.md", theory)
+    run_orch(workspace, "synthesize", "ch01", expect=0)
+    assert read_state(workspace)["flags"]["awaiting_desktop"] is False

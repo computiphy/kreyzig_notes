@@ -14,7 +14,7 @@ artifacts. Three dispatch modes:
   ``mock_fixtures/`` replace the worker so the whole state machine is
   testable without an LLM or GUI.
 
-CLI: run | approve | compile | render-html | status | reset
+CLI: run | approve | synthesize | compile | render-html | render-video-html | status | reset
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from validators import (
     validate_critique,
     validate_notebook,
     validate_plan,
+    validate_theory_note,
     validate_web_port,
 )
 
@@ -48,15 +49,19 @@ SKILLS_DIR = REPO / ".opencode" / "skills"
 REVIEWED_DIR = ROOT / "03_reviewed_notebooks"
 WEB_PORT_ROOT = ROOT / "04_web_port"
 COLAB_DIR = ROOT / "colab_sandbox"
+THEORY_DIR = ROOT / "theory_notes"
 
 # stage number -> (worker agent, skill, server timeout seconds)
 STAGE_WORKERS = {
     1: ("visualizer", "kreyszig-visualizer", 300),
     2: ("builder", "colab-builder", 900),
     3: ("critic", "pedagogical-critic", 300),
+    4: ("synthesizer", "theory-synthesizer", 300),
     5: ("compiler", "web-port-compiler", 900),
 }
-STAGE_RETRY_KEY = {1: "plan", 2: "build_schema", 3: "critique_schema", 5: "manim"}
+STAGE_RETRY_KEY = {
+    1: "plan", 2: "build_schema", 3: "critique_schema", 4: "theory", 5: "manim",
+}
 
 # Exit codes (§4.3)
 EXIT_OK = 0
@@ -135,8 +140,9 @@ def render_prompt(chapter: str, stage: int, feedback: str = "", chunk_note: str 
             f"a deterministic builder script to {chdir / 'build_notebook.py'}, "
             f"then run it so that {chdir / f'{chapter}_visual.ipynb'} exists.\n"
             "The notebook must contain >= 2 markdown and >= 2 code cells, use "
-            "plotly.graph_objects + ipywidgets in code cells, and never use "
-            "ipympl/%matplotlib widget/tkinter."
+            "plotly.graph_objects with native Plotly sliders (method='restyle') "
+            "and top-level fig.show() in code cells, and never use "
+            "ipywidgets.interact/@interact/ipympl/%matplotlib widget/tkinter."
         ),
         3: (
             f"Act as the '{agent}' worker. Read the critique view "
@@ -146,12 +152,27 @@ def render_prompt(chapter: str, stage: int, feedback: str = "", chunk_note: str 
             "(list[str]). No markdown code fences around the JSON. If "
             "approved is false or score < 9, improvements must be non-empty."
         ),
+        4: (
+            f"Act as the '{agent}' worker (AGENTS.md §3 master technical synthesizer). "
+            f"Read {ROOT / '01_chapters' / f'{chapter}.md'} and {chdir / 'PLAN.md'}, "
+            f"then write a pure-theory Markdown synthesis document to "
+            f"{THEORY_DIR / f'{chapter}.md'}.\n"
+            "STRICT RULES: (1) Zero Code — no Python, pseudocode, shell commands, "
+            "or ``` fenced code blocks anywhere; (2) First-Principles Synthesis; "
+            "(3) Rigorous LaTeX ($...$ / $$...$$) defining every variable "
+            "immediately after each equation; (4) Conclude with "
+            "'## Colab Integration & Practical Exercises' linking to "
+            f"https://colab.research.google.com/github/computiphy/kreyszig-visual-lab/blob/main/colab_sandbox/{chapter}_sandbox.ipynb "
+            "with 2-3 specific exercises tied to the chapter's interactive panels."
+        ),
         5: (
             f"Act as the '{agent}' worker. Read {chdir / 'PLAN.md'} and write "
             f"the web port under {WEB_PORT_ROOT / chapter}: index.html, "
-            "scene.js (Three.js ES module), and manim_scenes.py (Manim "
-            "Community Scene). The orchestrator runs `manim -ql` with "
-            "cwd=that directory and feeds stderr back; write clean source only."
+            "scene.js (Three.js ES module), and manim_scenes.py containing "
+            "detailed, comprehensive Manim Community Scene classes covering each "
+            "major section of the chapter. The orchestrator runs `manim -ql -a` "
+            "with cwd=that directory, feeds stderr back, and embeds the "
+            "rendered .mp4 videos + Colab Plotly graphs into 06_video_purposed_html/."
         ),
     }
     feedback_block = (
@@ -160,6 +181,8 @@ def render_prompt(chapter: str, stage: int, feedback: str = "", chunk_note: str 
     )
     return (
         f"# Prompt packet: {chapter} — Stage {stage} ({agent})\n\n"
+        "IMPORTANT: Execute this task directly and serially yourself. "
+        "Do NOT spawn subagents or launch parallel tasks.\n\n"
         f"{prompts[stage]}\n{feedback_block}\n"
         f"## Inlined skill: {skill}\n\n{load_skill(skill)}\n"
     )
@@ -392,15 +415,40 @@ def _run_builder_script(chapter: str, builder: Path, out_nb: Path) -> str:
     return proc.stdout + proc.stderr
 
 
+_NBCONVERT_ZMQ_SHIM = """\
+import sys, time
+from queue import Empty
+from jupyter_client.channels import AsyncZMQSocketChannel
+from nbconvert.nbconvertapp import main
+
+_orig_get_msg = AsyncZMQSocketChannel.get_msg
+
+async def _sliced_get_msg(self, timeout=None):
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        slice_t = 0.5 if deadline is None else min(0.5, max(0.0, deadline - time.monotonic()))
+        try:
+            return await _orig_get_msg(self, timeout=slice_t)
+        except Empty:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
+
+AsyncZMQSocketChannel.get_msg = _sliced_get_msg
+main(sys.argv[1:])
+"""
+
+
 def _execute_nbconvert(chapter: str, src: Path, dst: Path) -> str:
     # TimeoutExpired is a retryable execution failure, not a crash: return a
     # message so the caller routes through _exec_retry (exec budget). The
     # per-cell timeout (300s) is the real guard; the outer 900s backstop only
     # fires if the kernel process wedges outside cell execution (zmq stall).
+    # Slice-poll AsyncZMQSocketChannel.get_msg in <=0.5s chunks so a missed
+    # edge-triggered ZMQ_FD wakeup on macOS kqueue never stalls for 300s/cell.
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "jupyter", "nbconvert", "--to", "notebook",
-             "--execute", "--output", str(dst),
+            [sys.executable, "-c", _NBCONVERT_ZMQ_SHIM,
+             "--to", "notebook", "--execute", "--output", str(dst),
              "--ExecutePreprocessor.timeout=300", str(src)],
             capture_output=True, text=True, timeout=900,
             cwd=chapter_dir(chapter),
@@ -538,6 +586,10 @@ def dispatch(mode: str, state: PipelineState, chapter: str, stage: int,
 def make_critique_view(src: Path, dst: Path) -> None:
     """§5.4 aggressive output stripping for the critique-view notebook."""
     nb = nbformat.read(str(src), as_version=4)
+    # Strip ipywidgets state blob from notebook metadata (~2MB+ on multi-panel
+    # notebooks) so the critique view fits comfortably in 64k-context models.
+    if isinstance(nb.get("metadata"), dict):
+        nb["metadata"].pop("widgets", None)
     for cell in nb.cells:
         new_outputs = []
         for out in cell.get("outputs", []):
@@ -549,7 +601,9 @@ def make_critique_view(src: Path, dst: Path) -> None:
                 data = dict(out.get("data", {}))
                 for mime in list(data):
                     if mime.startswith("image/") or mime in (
-                        "application/vnd.plotly.v1+json", "text/html",
+                        "application/vnd.plotly.v1+json",
+                        "application/vnd.jupyter.widget-view+json",
+                        "text/html",
                     ):
                         data.pop(mime)
                 if "text/plain" in data:
@@ -767,6 +821,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         info(f"{chapter}: run complete — stage {state.stage}")
         return EXIT_OK
     except PipelinePause as exc:
+        if getattr(args, "copy", False) and state.data.get("pending_prompt"):
+            subprocess.run(["pbcopy"], input=Path(state.data["pending_prompt"]).read_text(),
+                           text=True, check=False)
+            info("Pending prompt copied to clipboard.")
         info(f"Paused (AWAITING_DESKTOP): {exc}")
         return EXIT_AWAITING
     except HardFail as exc:
@@ -810,14 +868,87 @@ def cmd_approve(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Stage 4: pure-theory synthesis (synthesizer, AGENTS.md §3)
+# ---------------------------------------------------------------------------
+
+def stage4_turn(state: PipelineState, chapter: str, mode: str) -> Path:
+    """Ensure theory_notes/<chXX>.md exists and passes validate_theory_note."""
+    theory_path = THEORY_DIR / f"{chapter}.md"
+    THEORY_DIR.mkdir(parents=True, exist_ok=True)
+    rel_key = f"theory_notes/{chapter}.md"
+
+    if mode == "mock":
+        shutil.copyfile(FIXTURES / "theory_note.md", theory_path)
+    elif not theory_path.exists():
+        dispatch(mode, state, chapter, 4)
+        # In server mode dispatch returned synchronously; handoff raised PipelinePause.
+
+    while True:
+        attempt = state.retry("theory")
+        passed, errors = validate_theory_note(theory_path)
+        write_log(chapter, 4, attempt,
+                  "theory_notes gate: " + ("PASS" if passed else "FAIL\n" + "\n".join(errors)))
+        if passed:
+            state.note_artifact(rel_key, theory_path)
+            state.set_flag("awaiting_desktop", False)
+            state.data["pending_prompt"] = None
+            state.save()
+            info(f"{chapter}: Stage 4 PASS -> {theory_path}")
+            return theory_path
+        if not state.budget_left("theory"):
+            state.stage = "FAILED_STAGE_4"
+            state.save()
+            raise HardFail(f"theory budget exhausted ({chapter}): " + "; ".join(errors))
+        state.save()
+        if mode == "mock":
+            raise HardFail(f"Stage 4 theory gate failed for {chapter}:\n" + "\n".join(errors))
+        theory_path.unlink(missing_ok=True)
+        dispatch(mode, state, chapter, 4, feedback="\n".join(errors), is_retry=True)
+
+
+def cmd_synthesize(args: argparse.Namespace) -> int:
+    chapter = args.chapter
+    mode = determine_mode(args.mock_agent)
+    src_md = ROOT / "01_chapters" / f"{chapter}.md"
+    if not src_md.exists():
+        warn(f"Chapter markdown missing: {src_md} — run ingest.py first.")
+        return EXIT_FAIL
+    lock = ChapterLock(chapter)
+    try:
+        lock.acquire()
+    except RuntimeError as exc:
+        warn(str(exc))
+        return EXIT_FAIL
+    try:
+        state = PipelineState(chapter)
+        theory_path = stage4_turn(state, chapter, mode)
+        if getattr(args, "copy", False) and state.data.get("pending_prompt"):
+            subprocess.run(["pbcopy"], input=Path(state.data["pending_prompt"]).read_text(),
+                           text=True, check=False)
+        info(f"{chapter}: theory note ready at {theory_path}")
+        return EXIT_OK
+    except PipelinePause as exc:
+        if getattr(args, "copy", False) and state.data.get("pending_prompt"):
+            subprocess.run(["pbcopy"], input=Path(state.data["pending_prompt"]).read_text(),
+                           text=True, check=False)
+            info("Pending prompt copied to clipboard.")
+        info(f"Paused (AWAITING_DESKTOP): {exc}")
+        return EXIT_AWAITING
+    except HardFail as exc:
+        warn(str(exc))
+        return EXIT_FAIL
+    finally:
+        lock.release()
+
+
+# ---------------------------------------------------------------------------
 # compile (Stage 5)
 # ---------------------------------------------------------------------------
 
 def cmd_compile(args: argparse.Namespace) -> int:
     chapter = args.chapter
     mode = determine_mode(args.mock_agent)
-    real_manim = bool(args.real_manim) or os.environ.get("KREYSZIG_REAL_MANIM") == "1" \
-        or mode == "server"
+    real_manim = (mode != "mock") or bool(args.real_manim) or os.environ.get("KREYSZIG_REAL_MANIM") == "1"
     state = PipelineState(chapter)
     if state.stage not in ("APPROVED", "COMPILED"):
         warn(f"{chapter} must be APPROVED before compile (stage {state.stage}).")
@@ -830,6 +961,13 @@ def cmd_compile(args: argparse.Namespace) -> int:
         warn(str(exc))
         return EXIT_FAIL
     try:
+        theory_note = THEORY_DIR / f"{chapter}.md"
+        if mode != "mock":
+            # Ensure Stage 4 theory note exists & passes zero-code/LaTeX/Colab gate
+            # before Stage 5 web compilation so 06_video_purposed_html/ always builds.
+            if not theory_note.exists() or not state.artifact_is_intact(f"theory_notes/{chapter}.md", theory_note):
+                stage4_turn(state, chapter, mode)
+
         if state.stage == "COMPILED" and all(
             state.artifact_is_intact(n, web_dir / n)
             for n in ("index.html", "scene.js", "manim_scenes.py")
@@ -866,6 +1004,14 @@ def cmd_compile(args: argparse.Namespace) -> int:
                 state.data["pending_prompt"] = None
                 state.save()
                 info(f"{chapter}: Stage 5 PASS -> COMPILED")
+                video_script = REPO / "render_video_html.py"
+                theory_note = ROOT / "theory_notes" / f"{chapter}.md"
+                if mode != "mock" and video_script.exists() and theory_note.exists():
+                    rc = subprocess.run([sys.executable, str(video_script), chapter],
+                                        check=False).returncode
+                    if rc != 0:
+                        warn(f"{chapter}: render_video_html.py failed (exit {rc})")
+                        return EXIT_FAIL
                 return EXIT_OK
             if not state.budget_left("manim"):
                 warn(f"manim budget exhausted ({state.retry('manim')}/"
@@ -879,6 +1025,10 @@ def cmd_compile(args: argparse.Namespace) -> int:
                                 is_retry=True)
             return EXIT_AWAITING
     except PipelinePause as exc:
+        if getattr(args, "copy", False) and state.data.get("pending_prompt"):
+            subprocess.run(["pbcopy"], input=Path(state.data["pending_prompt"]).read_text(),
+                           text=True, check=False)
+            info("Pending prompt copied to clipboard.")
         info(f"Paused (AWAITING_DESKTOP): {exc}")
         return EXIT_AWAITING
     except HardFail as exc:
@@ -906,10 +1056,7 @@ def cmd_reset(args: argparse.Namespace) -> int:
     logs = chdir / "logs"
     logs.mkdir(parents=True, exist_ok=True)  # §5.4: logs always preserved
 
-    if stage in (1, 2, 3):
-        # Per-stage deletion: reset from stage N removes only artifacts
-        # PRODUCED BY stages >= N; earlier-stage artifacts are preserved
-        # (e.g. --from-stage 2 keeps PLAN.md, which stage 1 produced).
+    if stage in (1, 2, 3, 4):
         names = []
         if stage <= 1:
             names += [chdir / "PLAN.md"] + list(chdir.glob("PLAN_chunk*.md"))
@@ -919,13 +1066,18 @@ def cmd_reset(args: argparse.Namespace) -> int:
                       chdir / f"{chapter}_executed.ipynb"]
         if stage <= 3:
             names += [chdir / "CRITIQUE.json", chdir / f"{chapter}_critique_view.ipynb"]
+        if stage <= 4:
+            names += [THEORY_DIR / f"{chapter}.md",
+                      ROOT / "05_standalone_html" / f"{chapter}.html",
+                      ROOT / "06_video_purposed_html" / f"{chapter}.html"]
         for p in names:
             p.unlink(missing_ok=True)
-        (chdir / "NEEDS_HUMAN").unlink(missing_ok=True)
+        if stage <= 3:
+            (chdir / "NEEDS_HUMAN").unlink(missing_ok=True)
         if (chdir / "prompts").exists():
             shutil.rmtree(chdir / "prompts")
 
-    if stage == 5:
+    if stage in (4, 5):
         web_dir = WEB_PORT_ROOT / chapter
         if web_dir.exists():
             for entry in web_dir.iterdir():
@@ -943,8 +1095,10 @@ def cmd_reset(args: argparse.Namespace) -> int:
     if stage in (1, 2, 3):
         # Mirror the per-stage artifact deletion: only reset the retry
         # counters and artifact hashes belonging to stages >= N.
-        reset_keys = ["critique_schema", "critique_cycles"]
-        drop_hashes = ["CRITIQUE.json", f"{chapter}_critique_view.ipynb"]
+        reset_keys = ["critique_schema", "critique_cycles", "theory", "manim"]
+        drop_hashes = ["CRITIQUE.json", f"{chapter}_critique_view.ipynb",
+                       f"theory_notes/{chapter}.md",
+                       "index.html", "scene.js", "manim_scenes.py"]
         if stage <= 2:
             reset_keys += ["build_schema", "exec"]
             drop_hashes += ["build_notebook.py",
@@ -960,13 +1114,18 @@ def cmd_reset(args: argparse.Namespace) -> int:
         data["flags"]["max_critique_cycles_reached"] = False
         if stage <= 3:
             data["critique_feedback"] = None  # stale critique improvements dropped
+    if stage == 4:
+        data["retries"]["theory"] = 0
+        data["retries"]["manim"] = 0
+        for n in (f"theory_notes/{chapter}.md", "index.html", "scene.js", "manim_scenes.py"):
+            data["artifact_hashes"].pop(n, None)
     if stage == 5:
         data["retries"]["manim"] = 0
         for n in ("index.html", "scene.js", "manim_scenes.py"):
             data["artifact_hashes"].pop(n, None)
     data["pending_prompt"] = None
     data["flags"]["awaiting_desktop"] = False
-    data["stage"] = {1: "INGESTED", 2: "PLANNED", 3: "VERIFIED", 5: "APPROVED"}[stage]
+    data["stage"] = {1: "INGESTED", 2: "PLANNED", 3: "VERIFIED", 4: "APPROVED", 5: "APPROVED"}[stage]
     state.save()
     info(f"{chapter}: reset from stage {stage} (stage={data['stage']}); logs preserved at {logs}")
     return EXIT_OK
@@ -982,20 +1141,21 @@ def cmd_status(_args: argparse.Namespace) -> int:
     if not chapters:
         info("No chapters in 02_draft_workspace/ yet.")
         return EXIT_OK
-    header = f"{'Chapter':<8} | {'Stage':<16} | {'Retries (P/BS/Ex/CS/CC/M)':<24} | {'Flags':<28} | Pending Prompt"
+    header = f"{'Chapter':<8} | {'Stage':<16} | {'Retries (P/BS/Ex/CS/CC/T/M)':<26} | {'Flags':<28} | Pending Prompt"
     print(header)
     print("-" * len(header))
     for ch in chapters:
         state = PipelineState(ch)
         r = state.data["retries"]
-        retries = f"{r['plan']}/{r['build_schema']}/{r['exec']}/" \
-                  f"{r['critique_schema']}/{r['critique_cycles']}/{r['manim']}"
+        retries = f"{r.get('plan', 0)}/{r.get('build_schema', 0)}/{r.get('exec', 0)}/" \
+                  f"{r.get('critique_schema', 0)}/{r.get('critique_cycles', 0)}/" \
+                  f"{r.get('theory', 0)}/{r.get('manim', 0)}"
         flags = ",".join(k for k, v in state.data["flags"].items() if v) or "-"
         stage = state.stage
         if stage == "NEEDS_HUMAN":
             stage = "\033[1;31m[! NEEDS_HUMAN !]\033[0m"
         pending = state.data.get("pending_prompt") or "-"
-        print(f"{ch:<8} | {stage:<16} | {retries:<24} | {flags:<28} | {pending}")
+        print(f"{ch:<8} | {stage:<16} | {retries:<26} | {flags:<28} | {pending}")
     return EXIT_OK
 
 
@@ -1003,6 +1163,19 @@ def cmd_render_html(args: argparse.Namespace) -> int:
     script = REPO / "render_html.py"
     if not script.exists():
         warn("render_html.py is not implemented yet (planned for Step 5 / Stage 5).")
+        return EXIT_FAIL
+    cmd = [sys.executable, str(script)]
+    if getattr(args, "all", False):
+        cmd.append("--all")
+    elif args.chapter:
+        cmd.append(args.chapter)
+    return subprocess.run(cmd, check=False).returncode
+
+
+def cmd_render_video_html(args: argparse.Namespace) -> int:
+    script = REPO / "render_video_html.py"
+    if not script.exists():
+        warn("render_video_html.py not found.")
         return EXIT_FAIL
     cmd = [sys.executable, str(script)]
     if getattr(args, "all", False):
@@ -1029,6 +1202,12 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--copy", action="store_true", help="also export to colab_sandbox/")
     pa.set_defaults(func=cmd_approve)
 
+    psy = sub.add_parser("synthesize", help="Stage 4: synthesize zero-code theory_notes/<chXX>.md (AGENTS.md §3)")
+    psy.add_argument("chapter")
+    psy.add_argument("--mock-agent", action="store_true")
+    psy.add_argument("--copy", action="store_true", help="pbcopy pending prompt")
+    psy.set_defaults(func=cmd_synthesize)
+
     pc = sub.add_parser("compile", help="Stage 5: web port + manim verification")
     pc.add_argument("chapter")
     pc.add_argument("--mock-agent", action="store_true")
@@ -1041,12 +1220,20 @@ def build_parser() -> argparse.ArgumentParser:
     ph.add_argument("--all", action="store_true")
     ph.set_defaults(func=cmd_render_html)
 
+    pv = sub.add_parser(
+        "render-video-html",
+        help="build 06_video_purposed_html pages (theory + embedded Plotly graphs + Manim videos)",
+    )
+    pv.add_argument("chapter", nargs="?", default=None)
+    pv.add_argument("--all", action="store_true")
+    pv.set_defaults(func=cmd_render_video_html)
+
     pst = sub.add_parser("status", help="show per-chapter state table")
     pst.set_defaults(func=cmd_status)
 
     pre = sub.add_parser("reset", help="clear downstream artifacts & counters")
     pre.add_argument("chapter")
-    pre.add_argument("--from-stage", type=int, required=True, choices=[1, 2, 3, 5])
+    pre.add_argument("--from-stage", type=int, required=True, choices=[1, 2, 3, 4, 5])
     pre.set_defaults(func=cmd_reset)
     return p
 

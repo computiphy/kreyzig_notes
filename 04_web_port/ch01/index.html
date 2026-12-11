@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kreyszig ch01 — First-Order ODE Interactive Web Port</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #0d1117; color: #e6edf3; font-family: system-ui, -apple-system, sans-serif; }
+    #hud {
+      position: fixed; top: 12px; left: 12px; z-index: 10;
+      background: rgba(22, 27, 34, 0.88); border: 1px solid #30363d;
+      border-radius: 8px; padding: 12px 14px; max-width: 310px;
+      backdrop-filter: blur(6px);
+    }
+    #hud h1 { font-size: 14px; margin: 0 0 6px; color: #58a6ff; }
+    #hud p { font-size: 12px; margin: 0 0 10px; color: #8b949e; line-height: 1.4; }
+    .ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 12px; }
+    input[type=range] { width: 145px; accent-color: #58a6ff; }
+    code { color: #79c0ff; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud">
+    <h1>Kreyszig Ch. 1 — Solution Surface</h1>
+    <p>3D integral surface <code>y(t, c) = c · exp(k · t)</code> with logistic &amp; equilibrium reference plane. Drag to orbit, scroll to zoom.</p>
+    <div class="ctrl">
+      <label for="sliderK">Rate <code>k</code>: <span id="valK">0.30</span></label>
+      <input id="sliderK" type="range" min="-1.2" max="1.0" step="0.05" value="0.30">
+    </div>
+    <div class="ctrl">
+      <label for="sliderC">Selected <code>c</code>: <span id="valC">1.00</span></label>
+      <input id="sliderC" type="range" min="0.2" max="2.5" step="0.1" value="1.00">
+    </div>
+  </div>
+  <script type="module" src="scene.js"></script>
+</body>
+</html>
+
