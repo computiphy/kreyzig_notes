@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kreyszig ch04 — Phase Plane Machine Interactive Web Port</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #0d1117; color: #e6edf3; font-family: system-ui, -apple-system, sans-serif; }
+    #hud {
+      position: fixed; top: 12px; left: 12px; z-index: 10;
+      background: rgba(22, 27, 34, 0.88); border: 1px solid #30363d;
+      border-radius: 8px; padding: 12px 14px; max-width: 360px;
+      backdrop-filter: blur(6px);
+    }
+    #hud h1 { font-size: 14px; margin: 0 0 6px; color: #58a6ff; }
+    #hud p { font-size: 12px; margin: 0 0 10px; color: #8b949e; line-height: 1.4; }
+    .ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 12px; }
+    input[type=range] { width: 150px; accent-color: #58a6ff; }
+    code { color: #79c0ff; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .row button {
+      font-size: 11px; padding: 4px 8px; cursor: pointer;
+      background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px;
+    }
+    .row button:hover { border-color: #58a6ff; }
+    #readout { font-size: 12px; color: #d29922; margin-top: 10px; line-height: 1.55; }
+    #verdict { font-size: 13px; margin-top: 6px; font-weight: 600; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud">
+    <h1>Kreyszig Ch. 4 — Phase Plane Machine (y&#8242; = Ay)</h1>
+    <p>Twelve trajectories integrated by RK4 from a circle of radius 2, lifted along the vertical <i>t</i>-axis so each solution&#8217;s fate in time is visible. Drag the four matrix entries; the readout classifies the critical point from <code>p = tr A</code>, <code>q = det A</code>, <code>&#916; = p&#178; &#8722; 4q</code> (Tables 4.1&#8211;4.2) without plotting anything. Drag to orbit, scroll to zoom.</p>
+    <div class="ctrl">
+      <label for="sliderA11">a&#8321;&#8321;: <span id="valA11">-3.0</span></label>
+      <input id="sliderA11" type="range" min="-3" max="3" step="0.1" value="-3">
+    </div>
+    <div class="ctrl">
+      <label for="sliderA12">a&#8321;&#8322;: <span id="valA12">1.0</span></label>
+      <input id="sliderA12" type="range" min="-3" max="3" step="0.1" value="1">
+    </div>
+    <div class="ctrl">
+      <label for="sliderA21">a&#8322;&#8321;: <span id="valA21">1.0</span></label>
+      <input id="sliderA21" type="range" min="-3" max="3" step="0.1" value="1">
+    </div>
+    <div class="ctrl">
+      <label for="sliderA22">a&#8322;&#8322;: <span id="valA22">-3.0</span></label>
+      <input id="sliderA22" type="range" min="-3" max="3" step="0.1" value="-3">
+    </div>
+    <div class="row">
+      <button data-a="-3,1,1,-3" title="Sec. 4.3 Ex. 1: improper node">&#91;node&#93;</button>
+      <button data-a="1,0,0,1" title="Sec. 4.3 Ex. 2: proper node (A = I)">[proper]</button>
+      <button data-a="1,0,0,-1" title="Sec. 4.3 Ex. 3: saddle">[saddle]</button>
+      <button data-a="0,1,-4,0" title="Sec. 4.3 Ex. 4: center">[center]</button>
+      <button data-a="-1,1,-1,-1" title="Sec. 4.3 Ex. 5: spiral">[spiral]</button>
+    </div>
+    <div id="readout"></div>
+    <div id="verdict"></div>
+  </div>
+  <script type="module" src="scene.js"></script>
+</body>
+</html>
