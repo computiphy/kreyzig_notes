@@ -1,0 +1,33 @@
+{
+  "chapter": "ch05",
+  "stage": "COMPILED",
+  "retries": {
+    "plan": 0,
+    "build_schema": 0,
+    "exec": 0,
+    "critique_schema": 0,
+    "critique_cycles": 0,
+    "theory": 0,
+    "manim": 0
+  },
+  "flags": {
+    "max_critique_cycles_reached": false,
+    "chunked_planning_used": true,
+    "awaiting_desktop": false
+  },
+  "pending_prompt": null,
+  "critique_feedback": null,
+  "artifact_hashes": {
+    "PLAN.md": "sha256:74117861576f0848bc0e3ae589a4ba63715afb09ce72785341f5c260bf565ca8",
+    "ch05_visual.ipynb": "sha256:f33b04a16e82bd08050a85681813c7cc01098a0a51cb77a5a8aef0bcc9a59c36",
+    "ch05_executed.ipynb": "sha256:2c0a82196ec8093f3c7bf803d6e3de8f48d62c507b2ea4b0c199cf4d534b0344",
+    "build_notebook.py": "sha256:cc49b05087474e3f1a6dd8f73dced665ee50303f826123964aea399bf3cda1ac",
+    "ch05_critique_view.ipynb": "sha256:1146d2b3597fca18e08f853e11ed60ed4bb28608cf0482a8286bd02e420520a6",
+    "CRITIQUE.json": "sha256:528a46d848e8ad0c148624f3101dc3315d3c6c6f6a0f1d54cf1e08eda2c1bc6e",
+    "theory_notes/ch05.md": "sha256:188ba0c04cef1a9212ed1011942ba11cf2acbe3fa5513185862e840bcb194292",
+    "index.html": "sha256:b4f414826fc99d43beb53455fa59a63da05706497a5a14446a768e0b77711cac",
+    "scene.js": "sha256:43c2304e573fbbb3013b70793a2835c744905c178cf448e8d5e465f0c793ea33",
+    "manim_scenes.py": "sha256:c7b7a962e444721b65be79a883f1917f26b1095bf06e9bdd23a90778b01b7332"
+  },
+  "updated_at": "2026-12-13T09:24:38Z"
+}

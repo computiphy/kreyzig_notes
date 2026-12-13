@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kreyszig ch05 — Bessel Membrane Modes Interactive Web Port</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #0d1117; color: #e6edf3; font-family: system-ui, -apple-system, sans-serif; }
+    #hud {
+      position: fixed; top: 12px; left: 12px; z-index: 10;
+      background: rgba(22, 27, 34, 0.88); border: 1px solid #30363d;
+      border-radius: 8px; padding: 12px 14px; max-width: 380px;
+      backdrop-filter: blur(6px);
+    }
+    #hud h1 { font-size: 14px; margin: 0 0 6px; color: #58a6ff; }
+    #hud p { font-size: 12px; margin: 0 0 10px; color: #8b949e; line-height: 1.4; }
+    .ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 12px; }
+    input[type=range] { width: 150px; accent-color: #58a6ff; }
+    code { color: #79c0ff; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .row button {
+      font-size: 11px; padding: 4px 8px; cursor: pointer;
+      background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px;
+    }
+    .row button:hover { border-color: #58a6ff; }
+    #readout { font-size: 12px; color: #d29922; margin-top: 10px; line-height: 1.55; }
+    #verdict { font-size: 13px; margin-top: 6px; font-weight: 600; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud">
+    <h1>Kreyszig Ch. 5 — Bessel Membrane: modes of a circular drum</h1>
+    <p>The drumhead displacement <code>z = J<sub>n</sub>(k&#8201;r)&#183;cos(n&#952;)&#183;cos(&#966;)</code> solves the wave equation by separation of variables: <code>J<sub>n</sub></code> is the Bessel function of the first kind (Sec. 5.4), the only solution regular at the axis <code>r = 0</code> — the physical statement <code>c&#8322; = 0</code> from Sec. 5.5 (no <code>Y<sub>n</sub></code> singularity at the center). Drag the order <code>n</code> and radial wavenumber <code>k</code>; the readout counts the interior zeros of <code>J<sub>n</sub>(kr)</code> (nodal circles). Drag to orbit, scroll to zoom.</p>
+    <div class="ctrl">
+      <label for="sliderN">n (order): <span id="valN">0</span></label>
+      <input id="sliderN" type="range" min="0" max="5" step="1" value="0">
+    </div>
+    <div class="ctrl">
+      <label for="sliderK">k (wavenumber): <span id="valK">2.40</span></label>
+      <input id="sliderK" type="range" min="0.5" max="8" step="0.05" value="2.405">
+    </div>
+    <div class="ctrl">
+      <label for="sliderPhi">&#966; (phase): <span id="valPhi">0.00</span></label>
+      <input id="sliderPhi" type="range" min="0" max="6.28" step="0.01" value="0">
+    </div>
+    <div class="row">
+      <button data-nk="0,2.405" title="Fundamental: first zero of J_0">&#9679; fundamental</button>
+      <button data-nk="0,5.520" title="First overtone of J_0">[0 overtone]</button>
+      <button data-nk="1,3.832" title="First mode with one nodal diameter">[n=1]</button>
+      <button data-nk="2,5.136" title="Two nodal diameters">[n=2]</button>
+      <button data-nk="3,6.380" title="Three nodal diameters">[n=3]</button>
+    </div>
+    <div id="readout"></div>
+    <div id="verdict"></div>
+  </div>
+  <script type="module" src="scene.js"></script>
+</body>
+</html>
